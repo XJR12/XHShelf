@@ -1,0 +1,50 @@
+# 开发指南
+
+## 代码入口
+
+保持一个采集流程。BAT 和命令行共用 [scripts/xhs.cmd](../scripts/xhs.cmd)，每周任务由 [weekly.ps1](../scripts/weekly.ps1) 直接调用同一个 Python 入口。三个入口均不调用模型。
+
+| 文件 | 负责什么 |
+| --- | --- |
+| [xhs.py](../src/xhs.py) | 解析输入、按 ID 去重、控制批次、保存进度、处理终止与退出码 |
+| [browser_session.py](../src/browser_session.py) | 复用 Agent Reach 专用浏览器，申请并释放一个标签页 |
+| [collect.py](../src/collect.py) | 收藏列表、页面数据、展开回复、滚动以及图片下载 |
+| [archive.py](../src/archive.py) | 目录定位、覆盖统计、归档、Markdown 和 HTML 导出 |
+
+项目根目录以 `src/archive.py` 所在目录的上一级为准。各脚本按自己的文件位置找入口，用户传入的相对文件路径按调用者的当前目录解释。请勿依赖某台电脑的用户名或盘符。
+
+## 数据与流程
+
+1. `links` 解析长链接和分享文案，短链只尝试单次跳转。目标需能识别为有效笔记地址。`sync` 从当前登录账号的可见收藏中获取链接，两者随后共用同一流程。
+2. 从 `data/notes/*/coverage.json` 读出 `note_id` 建立索引。默认跳过统计已核对且下载计数齐全的笔记。标题可读，ID 用于判断是不是同一篇。
+3. 逐篇调用 `read_note`。从网页的 `noteDetailMap` 读取笔记与评论树，点击可见的展开按钮并滚动。读取图片列表时保留顺序。网络请求、输入和导出都要把站内文本当作数据处理。
+4. 先写入 `data/history/<id>/<时间>/`，再由 `publish` 提升到标题目录。重采时旧版本退回历史目录。已核对的评论变为未核实，或笔记图片下载数减少时，保留原主目录。此保护不比较正文改动或评论配图。
+5. `raw.json` 保存页面数据，`coverage.json` 保存当前统计，`input.md` 和根目录的 HTML 可重新导出。运行日志反映当时看到的情况，补图后请以当前统计为准。外部模型的结果可单独保存在 `summary.md`，跟随该版本归档。
+
+## 环境与维护
+
+本项目复用 uv 安装的 Agent Reach Python，默认路径为 `%APPDATA%\uv\tools\agent-reach\Scripts\python.exe`。该环境提供 `agent_reach` 和 `requests`。Playwright 来自 `%USERPROFILE%\.agent-reach\tools\cloakbrowser\venv\Lib\site-packages`。因此单独安装一个通用 Python 依赖列表不足以运行。更换路径时同步核对启动脚本、每周任务和浏览器模块。
+
+页面变动时先查笔记 ID、图片列表、评论加载状态与按钮选择器。网页显示总数为空时保持未知。检查 `subCommentHasMore` 时，要同时看展开状态、剩余分页和实际去重条数。遇到登录、验证、限流时按提示停止，勿自动切换账号或绕过验证。
+
+## 验证与分享
+
+在项目根目录的 PowerShell 运行以下离线检查。`export` 会重建可再生的导出文件，请勿把手写内容放进 `input.md`。
+
+```powershell
+.\scripts\xhs.cmd --help
+.\scripts\xhs.cmd status
+.\scripts\xhs.cmd export
+git diff --check
+git status --short
+git -c core.quotepath=false ls-files
+```
+
+确认文件列表不含个人内容后，使用已提交版本打包。不会包含工作区里尚未提交的改动。
+
+```powershell
+New-Item -ItemType Directory -Force -Path dist | Out-Null
+git archive --format=zip --prefix=xhs-collector/ -o dist/xhs-collector.zip HEAD
+```
+
+在一个空目录解压验证。双击 BAT 应只生成带说明的空白清单，离线状态应没有笔记。再用自己的账号做小样本测试，观察图片数量、楼中楼和重跑去重。个人测试输入不要提交。

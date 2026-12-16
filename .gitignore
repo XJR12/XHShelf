@@ -1,0 +1,24 @@
+# Local library, personal link lists and generated exports
+/data/
+/dist/
+*.txt
+!requirements.txt
+*.html
+*.zip
+*.env
+.env.*
+*.local.*
+*cookies*.json
+*.har
+*.py[cod]
+.pytest_cache/
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+示例小红书链接.txt
+待采集.txt
+采集结果.html
+__pycache__/
+*.log
+.venv/
