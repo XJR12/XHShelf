@@ -184,6 +184,9 @@ def export(folder):
             lines.append(f'  ![#{number} 配图 {i}]({quote(pic)})' if pic else f'  [配图 {i} 未下载]')
         if pictures:
             lines.append("")
+    if raw.get("source") == "xhs-archiver":
+        lines += ["", "来源：xhs-archiver 的本地归档。配图数只覆盖归档中列出的文件；"
+                   "不能据此确认原帖或评论区所有图都已保存。子回复的具体回复对象若未保存，只显示所属一级评论。"]
     (folder / "input.md").write_text("\n".join(lines) + "\n", "utf-8")
 
 

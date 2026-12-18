@@ -66,3 +66,15 @@
 ## 可选定时运行
 
 先确认手动同步可用。脚本不会自动注册任务。需要时在 PowerShell 运行 `.\scripts\weekly.ps1 -At '20:00' -Limit 30`，为当前用户创建每周日运行的 Windows 任务 `XhsLocalArchive`。执行采集和本地导出，不调用 AI。电脑需可运行，当前 Windows 用户需已登录，小红书会话也需有效。可在任务计划程序查看结果、调整时间或停用。
+
+## 从 xhs-archiver 归档离线导入
+
+如果已经用 [xhs-archiver](https://github.com/Tasse00/xhs-archiver) 保存了某一篇笔记，可以把**含 `note.json`、可选 `comments.json` 和 `images/` 的单篇目录**导入 XHShelf，无需重新登录或联网：
+
+```powershell
+.\scripts\xhs.cmd import-archiver 'D:\小红书归档\单篇目录'
+```
+
+此命令也可直接用 Python 3.12 运行：`python src/xhs.py import-archiver <目录>`。它不是收藏同步功能，不读 Git 历史，也不帮你展开原网页的评论。导入保留笔记正文、按序配图、主评论和所属回复（包括没正文但有图片的回复），输出 `input.md` 和本地 HTML 索引。如果本机已有同 ID 的存档，新材料另存到历史，不覆盖当前正文、图片或手写摘要。导入只复制归档里列出的本地图片；原归档未列出的图或未采到的评论不能靠导入补齐。只支持当前用到的第 1 版数据文件结构。
+
+这是独立编写的本地文件适配器，不包含 xhs-archiver 的源码，也不要求安装该扩展后才能使用 XHShelf 自带采集。

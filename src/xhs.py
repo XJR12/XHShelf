@@ -63,7 +63,7 @@ def snapshots():
 
 
 def complete(stats):
-    return (stats["comments_verified"] and stats["images_downloaded"] == stats["images_expected"]
+    return (stats.get("source") != "xhs-archiver" and stats["comments_verified"] and stats["images_downloaded"] == stats["images_expected"]
             and stats.get("comment_images_downloaded") == stats.get("comment_images_expected"))
 
 
@@ -154,7 +154,19 @@ def main():
         cmd.add_argument("--seconds", type=int, default=600, help="每篇评论加载时间上限，默认 600 秒")
     commands.add_parser("status", help="离线查看上次采集数量")
     commands.add_parser("export", help="离线生成各篇的 input.md，保留原始记录")
+    importer = commands.add_parser("import-archiver", help="离线导入 xhs-archiver 单篇目录")
+    importer.add_argument("folder", type=Path, help="含 note.json 和 images/ 的目录")
     args = parser.parse_args()
+    if args.action == "import-archiver":
+        from import_archiver import import_note
+        try:
+            folder, published = import_note(args.folder, snapshots())
+            print(("已导入当前笔记：" if published else "现有笔记未覆盖，另存快照：") + str(folder))
+            print(export_index(snapshots().values()))
+            return 0
+        except (AttributeError, TypeError, ValueError, OSError) as exc:
+            print(f"导入错误：{exc}")
+            return 2
     if args.action in ("status", "export"):
         index = snapshots()
         if not index:
