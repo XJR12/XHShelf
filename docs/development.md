@@ -16,10 +16,16 @@
 ## 数据与流程
 
 1. `links` 解析长链接和分享文案，短链只尝试单次跳转。目标需能识别为有效笔记地址。`sync` 从当前登录账号的可见收藏中获取链接，两者随后共用同一流程。
-2. 从 `data/notes/*/coverage.json` 读出 `note_id` 建立索引。默认跳过统计已核对且下载计数齐全的笔记。标题可读，ID 用于判断是不是同一篇。
+2. 从 `data/notes/*/coverage.json` 读出 `note_id` 建立索引。默认跳过统计已核对且下载计数齐全的笔记。跳过前、查看状态和导出时，用 `snapshot` 对照原始评论、配图清单及本地非空文件，复核评论配图数量。此检查不解码图片，也不改写存档。标题可读，ID 用于判断是不是同一篇。
 3. 逐篇调用 `read_note`。从网页的 `noteDetailMap` 读取笔记与评论树，点击可见的展开按钮并滚动。读取图片列表时保留顺序。网络请求、输入和导出都要把站内文本当作数据处理。
-4. 先写入 `data/history/<id>/<时间>/`，再由 `publish` 提升到标题目录。重采时旧版本退回历史目录。已核对的评论变为未核实，或笔记图片下载数减少时，保留原主目录。此保护不比较正文改动或评论配图。
+4. 先写入 `data/history/<id>/<时间>/`，再由 `publish` 提升到标题目录。重采时旧版本退回历史目录。已核对的评论变为未核实、笔记图片下载数减少或原有评论配图缺失时，保留原主目录，批次记录 `published: false`。配图按评论 ID 和图在该条评论中的位置比较，不比较文件内容。
 5. `raw.json` 保存页面数据，`coverage.json` 保存当前统计，`input.md` 和根目录的 HTML 可重新导出。运行日志反映当时看到的情况，补图后请以当前统计为准。外部模型的结果可单独保存在 `summary.md`，跟随该版本归档。
+
+### 评论配图
+
+`picture_groups` 按评论 ID 归并一级评论和回复的 `pictures`，同一条重复出现时取图片较多的一组。下载默认图失败可尝试预览图，仅使用页面提供的站内 CDN 地址。清单保留失败位置为 `null`。导出用 `comment_rows` 统一 Markdown、采集结果和精读中的编号及回复目标。
+
+本机精读合集为手工整理。需要自动刷新配图时，在对应文章中插入 `<!-- comment-images 笔记ID 采集时间 --><!-- /comment-images -->`，替换为该篇 `coverage.json` 的 `note_id` 和 `captured_at`。导出只替换匹配版本的标记内区域。没有标记或版本不同会原样保留。重采后仍要复核旧合集的引用与相对路径。
 
 ## 环境与维护
 
@@ -33,6 +39,7 @@
 
 ```powershell
 .\scripts\xhs.cmd --help
+& "$env:APPDATA\uv\tools\agent-reach\Scripts\python.exe" -m unittest discover -s tests -v
 .\scripts\xhs.cmd status
 .\scripts\xhs.cmd export
 git diff --check

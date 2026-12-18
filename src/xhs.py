@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from archive import DATA, NOTES, ROOT, coverage, export, export_index, publish, read_json, write_json
+from archive import DATA, NOTES, ROOT, coverage, export, export_index, publish, read_json, snapshot, write_json
 
 
 def note_id(url):
@@ -92,8 +92,8 @@ def run(args):
     index = snapshots()
     pending = {}
     for nid, url in targets.items():
-        if nid in index and not args.refresh and complete(read_json(index[nid] / "coverage.json")):
-            if args.export and not (index[nid] / "input.md").exists():
+        if nid in index and not args.refresh and complete(snapshot(index[nid])[1]):
+            if args.export:
                 export(index[nid])
             continue
         pending[nid] = url
@@ -124,9 +124,9 @@ def run(args):
                 write_json(folder / "coverage.json", result)
                 if args.export:
                     export(folder)
-                publish(folder, index.get(nid))
+                result["published"] = publish(folder, index.get(nid))
                 print(result["title"] or nid, describe(result))
-                failed |= not complete(result)
+                failed |= not result["published"] or not complete(result)
             else:
                 failed = True
                 print(f"本篇未获取，原因 {reason}")
@@ -160,7 +160,7 @@ def main():
         if not index:
             print("尚无已保存的笔记。")
         for nid, folder in index.items():
-            stats = read_json(folder / "coverage.json")
+            _, stats = snapshot(folder)
             print(nid, stats["title"], describe(stats))
             if args.action == "export":
                 export(folder)

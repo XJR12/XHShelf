@@ -7,6 +7,7 @@ from agent_reach.backends.opencli import opencli_call
 from agent_reach.runtime import browser, browser_binding, tools
 from agent_reach.runtime.dispatch import cooldown
 from agent_reach.runtime.result import ReachError
+from archive import picture_groups
 from browser_session import new_page
 from playwright.sync_api import Error, TimeoutError as PlaywrightTimeout
 
@@ -71,7 +72,7 @@ def read_note(page, url, note_id, seconds):
     if not latest:
         return None, "login" if modal.count() else "note_unavailable", 0
     def size(detail):
-        return sum(1 + len(c.get("subComments", [])) for c in detail["comments"])
+        return sum(1 + len(c.get("subComments") or []) for c in detail["comments"])
 
     latest["firstScreen"] = size(latest)
     deadline = time.monotonic() + seconds
@@ -130,33 +131,59 @@ def read_note(page, url, note_id, seconds):
         latest = current
 
 
-def save_images(items, folder, prefix=""):
+def image_sources(item):
+    """Prefer the page's default resolution, falling back to its preview."""
+    if not isinstance(item, dict):
+        return
+    scenes = {v.get("imageScene"): v.get("url") for v in item.get("infoList") or []
+              if isinstance(v, dict)}
+    seen = set()
+    for src in (item.get("urlDefault"), scenes.get("WB_DFT"), item.get("url"),
+                item.get("urlPre"), scenes.get("WB_PRV")):
+        if not isinstance(src, str):
+            continue
+        try:
+            parsed = urlsplit(src)
+        except ValueError:
+            continue
+        if parsed.scheme not in ("https", "http") or not re.fullmatch(r"[a-z0-9.-]+\.xhscdn\.com", parsed.netloc):
+            continue
+        url = parsed._replace(scheme="https", fragment="").geturl()
+        if url not in seen:
+            seen.add(url)
+            yield url
+
+
+def download_image(item, folder, stem):
     """Download public CDN images without forwarding browser cookies."""
     import requests
+    for url in image_sources(item):
+        for attempt in range(2):
+            try:
+                response = requests.get(url, headers={"Referer": SITE + "/", "Accept-Encoding": "identity"},
+                                        timeout=20, allow_redirects=False)
+                if response.status_code in (401, 403, 429):
+                    return None
+                kind = response.headers.get("Content-Type", "").split(";")[0].lower()
+                ext = {"image/webp":"webp", "image/jpeg":"jpg", "image/png":"png",
+                       "image/avif":"avif", "image/gif":"gif"}.get(kind)
+                if response.status_code == 200 and ext and response.content:
+                    name = f"{stem}.{ext}"
+                    (folder / name).write_bytes(response.content)
+                    return f"images/{name}"
+                break
+            except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError):
+                if not attempt:
+                    time.sleep(1)
+            except requests.RequestException:
+                break
+
+
+def save_images(items, folder, prefix=""):
     folder.mkdir(exist_ok=True)
     files = []
     for i, item in enumerate(items, 1):
-        src = item.get("urlDefault") or item.get("urlPre") or item.get("url") or ""
-        parsed = urlsplit(src)
-        name = None
-        if re.fullmatch(r"[a-z0-9.-]+\.xhscdn\.com", parsed.netloc) and parsed.scheme in ("https", "http"):
-            for attempt in range(2):
-                try:
-                    response = requests.get(parsed._replace(scheme="https").geturl(),
-                                            headers={"Referer": SITE + "/", "Accept-Encoding": "identity"},
-                                            timeout=20, allow_redirects=False)
-                    kind = response.headers.get("Content-Type", "").split(";")[0].lower()
-                    ext = {"image/webp":"webp", "image/jpeg":"jpg", "image/png":"png",
-                           "image/avif":"avif", "image/gif":"gif"}.get(kind)
-                    if response.status_code == 200 and ext and response.content:
-                        name = f"images/{prefix}{i:02}.{ext}"
-                        (folder.parent / name).write_bytes(response.content)
-                    break
-                except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError):
-                    if not attempt:
-                        time.sleep(1)
-                except requests.RequestException:
-                    break
+        name = download_image(item, folder, f"{prefix}{i:02}")
         if not name:
             print(f"图片 {prefix}{i:02} 未下载，请检查本篇图片数量。")
         files.append(name)
@@ -164,9 +191,5 @@ def save_images(items, folder, prefix=""):
 
 
 def comment_images(roots, folder):
-    files = {}
-    for root in roots:
-        for row in [root, *root.get("subComments", [])]:
-            if row.get("pictures") and row["id"] not in files:
-                files[row["id"]] = save_images(row["pictures"], folder, f"comment-{len(files)+1}-")
-    return files
+    return {cid: save_images(pics, folder, f"comment-{i}-")
+            for i, (cid, pics) in enumerate(picture_groups(roots).items(), 1)}
