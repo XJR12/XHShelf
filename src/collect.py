@@ -28,7 +28,22 @@ STATUS = r"""() => {
         || document.querySelector('#captcha-container, .verify-modal')
         || /安全验证|访问链接异常|安全限制/.test(text.slice(0,150))) return 'verification'
     if (/访问过于频繁|操作过于频繁/.test(text.slice(0,150))) return 'rate_limit'
-    if (/^\/login/.test(location.pathname) || /登录后查看评论|请先登录后查看/.test(text)) return 'login'
+    if (/^\/login/.test(location.pathname)) return 'login'
+    const login = /登录后查看评论|请先登录后查看/
+    if (login.test(text)) {
+        // Text quoted by a commenter is not a site notice. Real dialogs still stop the run.
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+        const parts = []
+        while (walker.nextNode()) {
+            const node = walker.currentNode
+            const el = node.parentElement
+            if (!el || !el.getClientRects().length) continue
+            if (el.closest('.comment-item .content, .note-content .desc') &&
+                !el.closest('.login-container, .login-modal, .login-tip, [role="dialog"]')) continue
+            parts.push(node.nodeValue)
+        }
+        if (login.test(parts.join(''))) return 'login'
+    }
     return ''
 }"""
 

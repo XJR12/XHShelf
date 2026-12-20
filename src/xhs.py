@@ -79,15 +79,31 @@ def describe(stats):
 def public_targets(args):
     from collection_page import profile_url, read_collection
     from collect import Error, new_page
+    from link_queue import load_links, save_links
     url = profile_url(args.profile.read_text("utf-8-sig"))
+    private = DATA / "private"
+    if args.from_list:
+        rows, displayed, stop = load_links(private, url, note_id)
+        print(f"使用本地链接清单，共 {len(rows)} 篇。本次不会访问收藏页。")
+        return {note_id(u): u for _, u, v in rows if not (args.skip_videos and v)}, stop
+
+    def checkpoint(rows, count):
+        save_links(private, url, rows, count, "interrupted", note_id)
+
     try:
         with new_page() as page:
-            rows, displayed, stop = read_collection(page, url, note_id, None if args.all_visible else args.limit)
+            rows, displayed, stop = read_collection(page, url, note_id, None if args.all_visible else args.limit,
+                                                    progress=checkpoint if args.all_visible else None)
     except Error:
         raise ValueError("无法打开公开收藏页，检查专用浏览器、主页和登录状态。") from None
     print(f'收藏目录 {len(rows)}/{displayed if displayed is not None else "?"}，停止原因 {stop}。')
+    if stop in {"login_dialog", "login"}:
+        raise ValueError("主页出现登录提示，请本人检查专用窗口。已保存的链接仍在本机。")
     if not rows or stop not in {"limit", "count_matched", "stalled", "scroll_limit"}:
         raise ValueError("未能确认收藏列表或访问已暂停。不会切换到当前账号收藏。")
+    if args.all_visible:
+        save_links(private, url, rows, displayed, stop, note_id)
+        print("已保存完整网址至 data/private/收藏链接.txt，包含访问参数，请勿分享。")
     notes = [dict(note_id=note_id(u), index=i, video=v) for i, u, v in rows]
     filename = "collection.json" if args.all_visible else "collection-preview.json"
     write_json(DATA / "private" / filename,
@@ -123,7 +139,7 @@ def run(args):
     partial_list = False
     if args.action == "sync" and args.profile:
         targets, reason = public_targets(args)
-        partial_list = reason in {"stalled", "scroll_limit"}
+        partial_list = reason in {"stalled", "scroll_limit", "interrupted"}
         if args.list_only or not targets:
             return int(partial_list)
     elif args.action == "sync":
@@ -222,6 +238,7 @@ def main():
     sync.add_argument("--profile", type=Path, help="保存公开主页网址的本地文本文件")
     sync.add_argument("--all-visible", action="store_true", help="分段滚动查看公开收藏目录")
     sync.add_argument("--list-only", action="store_true", help="仅保存公开收藏目录")
+    sync.add_argument("--from-list", action="store_true", help="只从本机已保存的公开收藏链接采集详情")
     sync.add_argument("--skip-videos", action="store_true", help="跳过带视频标记的公开收藏")
     for cmd in (links, sync):
         cmd.add_argument("--summarize", action="store_true", help="向配置的模型发送本批新入库材料并精读")
@@ -285,7 +302,9 @@ def main():
         if args.action == "export" and index:
             print(export_index(index.values()))
         return 0
-    if args.action == "sync" and not args.profile and (args.all_visible or args.list_only or args.skip_videos):
+    if args.action == "sync" and args.from_list and (args.all_visible or args.list_only):
+        parser.error("--from-list 不与 --all-visible 或 --list-only 同时使用")
+    if args.action == "sync" and not args.profile and (args.all_visible or args.list_only or args.skip_videos or args.from_list):
         parser.error("公开收藏选项需要 --profile")
     if args.summarize:
         if getattr(args, "list_only", False):

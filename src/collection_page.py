@@ -29,12 +29,14 @@ CARDS = """() => {
 }"""
 
 
-def read_collection(page, url, note_id, limit=None):
+def read_collection(page, url, note_id, limit=None, progress=None):
     reason = visit(page, url)
     if reason:
         return [], None, reason
     if profile_url(page.url) != url:
         return [], None, "profile_changed"
+    if page.locator(".login-container:visible, .login-modal:visible").count():
+        return [], None, "login_dialog"
     saved = page.locator(".sub-tab-list").filter(has_text=re.compile(r"^\s*收藏\s*$"))
     if saved.count() != 1 or not saved.is_visible():
         return [], None, "collection_unavailable"
@@ -43,15 +45,25 @@ def read_collection(page, url, note_id, limit=None):
     entries = {}
     displayed = None
     stalled = 0
+    pending_panel = 0
     for _ in range(200):
         reason = page.evaluate(STATUS)
         if reason in STOP or page.locator(".login-container:visible, .login-modal:visible").count():
-            reason = reason or "login"
+            reason = reason or "login_dialog"
             break
         state = page.evaluate(CARDS)
-        if state is None or profile_url(page.url) != url:
+        if profile_url(page.url) != url:
             reason = "collection_unavailable"
             break
+        if state is None:
+            # Wait in place during a transient redraw. Never guess the active tab.
+            if pending_panel >= 3:
+                reason = "collection_unavailable"
+                break
+            pending_panel += 1
+            page.wait_for_timeout(600)
+            continue
+        pending_panel = 0
         displayed = state["displayed"]
         before = len(entries)
         for row in state["rows"]:
@@ -64,6 +76,8 @@ def read_collection(page, url, note_id, limit=None):
             if row["id"] and row["id"] != nid:
                 continue
             entries[nid] = (int(row["index"]), row["url"], row["video"])
+        if progress and len(entries) > before:
+            progress(sorted(entries.values())[:limit], displayed)
         if (displayed is not None and len(entries) == displayed and entries
                 and {row[0] for row in entries.values()} == set(range(displayed))):
             reason = "count_matched"

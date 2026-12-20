@@ -33,10 +33,15 @@ notepad data/private/profile.txt
 .\scripts\xhs.cmd sync --profile data/private/profile.txt --limit 5 --list-only
 ```
 
-确认能看到目标主页的收藏后，双击根目录的 `同步收藏.bat`。它会分段滚动可见目录，跳过标为视频的卡片以及已经入库的笔记，按页面顺序最多新增 5 篇，再生成本地书架。需要更多时可以再次运行。指定主页不可见时会暂停，绝不改读登录账号。
+1. **先保存全部可见链接。** 双击根目录的 `保存收藏链接.bat`，滚动目标收藏页。每读到一批新卡片就保存一次，不打开笔记详情。图文和视频的链接都保留。目标主页不可见时停止，不改读登录账号。
+2. **分批处理详情。** 双击 `同步收藏.bat`。它按上次扫描的顺序处理最多 5 篇未入库的图文，跳过视频，生成本地书架。下次直接继续，不再请求收藏页。没有清单、目标主页改变时会提示并停止。
+3. **按需刷新。** 有新增收藏或原链接失效时再运行第一步。旧链接仍在本机，未在本轮扫描中出现的笔记不自动采集。若扫描意外中断，第二步可使用最近一次保存的进度，先确认登录和访问状态正常。
+
+两步对应以下命令。想先试一篇可把第二行的 `--batch 5` 改成 `--batch 1`。
 
 ```powershell
-.\scripts\xhs.cmd sync --profile data/private/profile.txt --all-visible --skip-videos --new-only --batch 5 --export
+.\scripts\xhs.cmd sync --profile data/private/profile.txt --all-visible --list-only
+.\scripts\xhs.cmd sync --profile data/private/profile.txt --from-list --skip-videos --new-only --batch 5 --export
 ```
 
 **一次处理所有可见的新图文**　命令行去掉 `--batch 5` 即可。也可在 PowerShell 运行以下两行。此设置只对当前窗口及其子进程有效。数量多时可能耗时很久，且会增加账号访问频次。若同时开启自动总结，请先核对服务费用和可发送的材料范围。
@@ -46,7 +51,8 @@ $env:XHSHELF_ALL_VISIBLE = '1'
 .\同步收藏.bat
 ```
 
-- `--all-visible` 持续读取可见卡片，最多滚动 200 轮。四轮无新增且已到底时停止。目录保存在 `data/private/collection.json`，含 ID、顺序和视频标记，不保存带参数的链接。有限预览写入 `collection-preview.json`。仅看目录可加 `--list-only`。
+- `--all-visible` 持续读取可见卡片，最多滚动 200 轮。四轮无新增且已到底时停止。目录 `data/private/collection.json` 只含 ID、顺序和视频标记等。有限预览写入 `collection-preview.json`，不刷新链接清单。
+- **不要分享私人清单。** `data/private/collection-links.json` 供程序读取，`data/private/收藏链接.txt` 方便逐条查看，两者都包含访问参数。手动修改 TXT 不影响程序清单，可挑选链接另存为手动清单。切换目标主页时先把这两个文件移到另一个私有目录。
 - 计数有差额仍可处理已见笔记，退出码 1 表示覆盖待核实。目录数量、单篇评论和图片分别核对。卡片上的视频标记可能缺失。
 - `--new-only` 会跳过已有的部分存档。需要补采时，将对应的原始分享链接放入手动清单。默认只跳过已核对且图片齐全的笔记。批次日志的 `deferred` 是受批量限制暂缓的 ID，`remaining` 是本批未尝试的 ID。
 - 官方页面要求登录、验证或限制访问时停止，请本人在专用窗口处理。拒绝访问的图片请求也会暂停后续下载。不会自动切换账号或重复登录。

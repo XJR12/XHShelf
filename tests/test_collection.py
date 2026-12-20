@@ -55,9 +55,93 @@ class CollectionTest(unittest.TestCase):
         self.assertNotIn("fixture", saved)
         self.assertEqual([n["index"] for n in json.loads(saved)["notes"]], [0, 1, 2])
 
+    def test_list_saves_full_links_before_details_and_batch_can_run_offline_from_list(self):
+        self.states(dict(rows=[card(1), card(0), card(2)], displayed=3))
+        with patch("collect.read_note") as read:
+            self.assertEqual(self.invoke("--list-only", "--all-visible"), 0)
+            read.assert_not_called()
+        path = xhs.DATA / "private/收藏链接.txt"
+        self.assertEqual(path.read_text("utf8").splitlines(), [card(n)["url"] for n in range(3)])
+        with patch("collection_page.read_collection") as refresh, patch("collect.read_note",
+                return_value=(None, "login", 0)) as read:
+            self.assertEqual(self.invoke("--from-list", "--skip-videos", "--new-only", "--batch", "1"), 2)
+            refresh.assert_not_called()
+            self.assertEqual(read.call_args.args[1], card(0)["url"])
+            log = archive.read_json(next((xhs.DATA / "runs").glob("*.json")))
+            self.assertEqual(log["deferred"], [card(2)["id"]])
+            self.assertNotIn("fixture", json.dumps(log))
+
+    def test_partial_scan_keeps_previous_links_and_rejects_other_profile(self):
+        self.states(dict(rows=[card(0), card(1)], displayed=2))
+        self.assertEqual(self.invoke("--all-visible", "--list-only"), 0)
+        fresh = dict(card(1), url=card(1)["url"].replace("fixture", "fresh"), index="0")
+        self.states(*[dict(rows=[fresh], displayed=2)] * 5)
+        self.assertEqual(self.invoke("--all-visible", "--list-only"), 1)
+        path = xhs.DATA / "private/收藏链接.txt"
+        self.assertEqual(path.read_text("utf8").splitlines(), [fresh["url"], card(0)["url"]])
+        self.file.write_text(URL.replace("b" * 24, "d"*24), "utf8")
+        with patch("collect.new_page") as browser:
+            self.assertEqual(self.invoke("--from-list"), 2)
+            browser.assert_not_called()
+
+    def test_interrupted_scan_keeps_last_checkpoint_and_never_opens_details(self):
+        from playwright.sync_api import Error
+        def scan(page, url, note_id, limit, progress):
+            progress([(0, card(0)["url"], False)], 20)
+            raise Error("closed")
+        with patch("collection_page.read_collection", side_effect=scan), patch("collect.read_note") as read:
+            self.assertEqual(self.invoke("--all-visible", "--list-only"), 2)
+            read.assert_not_called()
+        cache = archive.read_json(xhs.DATA / "private/collection-links.json")
+        self.assertEqual((cache["current"], cache["stop"]), ([card(0)["id"]], "interrupted"))
+
+    def test_login_dialog_blocks_collection_click_and_preserves_previous_scan(self):
+        self.states(dict(rows=[card(0)], displayed=1))
+        self.assertEqual(self.invoke("--all-visible", "--list-only"), 0)
+        cache = xhs.DATA / "private/collection-links.json"
+        first = cache.read_bytes()
+        button = self.page.locator.return_value.filter.return_value
+        button.reset_mock()
+        self.page.locator.return_value.count.return_value = 1
+        self.assertEqual(self.invoke("--all-visible", "--list-only"), 2)
+        button.click.assert_not_called()
+        self.assertEqual(cache.read_bytes(), first)
+
+    def test_temporary_panel_redraw_resumes_only_after_collection_is_identified(self):
+        self.states(dict(rows=[card(0)], displayed=2), None, None, dict(rows=[card(1)], displayed=2))
+        self.assertEqual(self.invoke("--list-only", "--all-visible"), 0)
+        links = (xhs.DATA / "private/收藏链接.txt").read_text("utf8").splitlines()
+        self.assertEqual(links, [card(0)["url"], card(1)["url"]])
+
+    def test_missing_list_cannot_open_profile_or_read_own_saved(self):
+        with patch("collect.new_page") as browser, patch("collect.favorites") as saved:
+            self.assertEqual(self.invoke("--from-list"), 2)
+            browser.assert_not_called()
+            saved.assert_not_called()
+
+    def test_status_ignores_quoted_login_notice_but_keeps_site_notices(self):
+        from browser_session import sync_playwright
+        from playwright.sync_api import Error
+        with sync_playwright() as pw:
+            try:
+                browser = pw.chromium.launch(channel="msedge", headless=True)
+            except Error as exc:
+                if "not found" in str(exc).lower() or "doesn't exist" in str(exc).lower():
+                    self.skipTest("本机未安装 Edge")
+                raise
+            try:
+                page = browser.new_page(offline=True)
+                quoted = '<div class="comment-item"><span class="content">登录后查看评论</span></div>'
+                for html, expected in [(quoted, ""), (quoted + '<div class="login-tip">登录后查看评论</div>', "login"),
+                                       ("<div>请先登录后查看</div>", "login"), ("<div>安全验证</div>", "verification")]:
+                    page.set_content(html)
+                    self.assertEqual(page.evaluate(collect.STATUS), expected)
+            finally:
+                browser.close()
+
     def test_private_or_redirected_never_falls_back(self):
         with patch("collect.favorites") as own, patch("collect.read_note") as read:
-            self.states(None)
+            self.states(None, None, None, None)
             self.assertEqual(self.invoke(), 2)
             self.page.url = URL.replace("b" * 24, "c" * 24)
             self.assertEqual(self.invoke(), 2)
