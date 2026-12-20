@@ -1,7 +1,7 @@
-"""Local, model-free favorite archiver."""
+"""Local favorite archiver with optional summary generation."""
 import argparse
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -97,6 +97,21 @@ def public_targets(args):
     return targets, stop
 
 
+def run_folders(stamp, index):
+    """Only use current versions actually published by this run."""
+    if not re.fullmatch(r"[0-9]{8}-[0-9]{6}", stamp):
+        raise ValueError("请输入批次编号，例如 20260101-120000。")
+    report = read_json(DATA / "runs" / f"{stamp}.json")
+    for nid, result in report["results"].items():
+        if not result.get("published"):
+            continue
+        folder = index.get(nid)
+        if not folder or read_json(folder / "coverage.json").get("captured_at") != stamp:
+            print("一篇已替换或移走的快照已跳过。")
+            continue
+        yield folder
+
+
 def run(args):
     from collect import STOP, Error, comment_images, cooldown, favorites, new_page, read_note, save_images
     if cooldown("xiaohongshu"):
@@ -133,24 +148,32 @@ def run(args):
         deferred = list(pending)[args.batch:]
         pending = dict(list(pending.items())[:args.batch])
         print(f"本批限 {args.batch} 篇，另有 {len(deferred)} 篇暂缓。")
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    now = datetime.now()
+    while True:
+        stamp = now.strftime("%Y%m%d-%H%M%S")
+        log = DATA / "runs" / f"{stamp}.json"
+        if not log.exists() and not any((DATA / "history" / nid / stamp).exists() or
+                nid in index and read_json(index[nid] / "coverage.json").get("captured_at") == stamp
+                for nid in pending):
+            break
+        now += timedelta(seconds=1)
     report = dict(source="profile" if getattr(args, "profile", None) else args.action,
                   skipped=skipped, deferred=deferred,
                   remaining=list(pending), results={})
-    log = DATA / "runs" / f"{stamp}.json"
     write_json(log, report)
-    print(f'跳过已有 {report["skipped"]} 篇，本次待采 {len(pending)} 篇。')
+    print(f'批次 {stamp}，跳过已有 {report["skipped"]} 篇，本次待采 {len(pending)} 篇。')
     if not pending:
         return int(partial_list)
     failed = partial_list
     with new_page() as page:
         for number, (nid, url) in enumerate(pending.items(), 1):
             print(f"[{number}/{len(pending)}] 正在加载笔记和评论…", flush=True)
+            diagnostics = {}
             try:
-                raw, reason, clicks = read_note(page, url, nid, args.seconds)
+                raw, reason, clicks = read_note(page, url, nid, args.seconds, diagnostics=diagnostics)
             except Error as exc:
                 raw, reason = None, type(exc).__name__
-            result = {"stop": reason}
+            result = {"stop": reason, **diagnostics}
             if raw:
                 folder = DATA / "history" / nid / stamp
                 raw.update(stop=reason, clicks=clicks)
@@ -161,7 +184,9 @@ def run(args):
                 result = coverage(raw, files, pictures)
                 if media_stop and reason not in STOP:
                     reason = result["media_stop"] = media_stop[0]
+                    diagnostics["signal"] = "media_response"
                     print("图片访问受限，停止下载并保留本次进度。")
+                result.update(diagnostics)
                 write_json(folder / "coverage.json", result)
                 if args.export:
                     export(folder)
@@ -178,11 +203,12 @@ def run(args):
                 print("请本人运行 agent-reach login xiaohongshu 登录后重新采集。"
                       if reason == "login" else "请等待限流结束或在官方页面完成验证。")
                 print(f'已暂停，还有 {len(report["remaining"])} 篇未尝试。')
+                if args.summarize:
+                    print(f"未发送给模型。可单独整理本批已入库材料：scripts\\xhs.cmd summarize --run {stamp}")
                 return 2
     if args.summarize:
         from summarize import process
-        current = snapshots()
-        process(current[nid] for nid, result in report["results"].items() if result.get("published"))
+        process(run_folders(stamp, snapshots()))
     return 1 if failed else 0
 
 
@@ -208,6 +234,7 @@ def main():
     commands.add_parser("status", help="离线查看上次采集数量")
     commands.add_parser("digest", help="从已有摘要重建精读书架和 Markdown 汇总")
     summarize = commands.add_parser("summarize", help="将待整理图文发送给已配置的模型")
+    summarize.add_argument("--run", help="只整理此批次发布且仍是当前版本的材料")
     summarize.add_argument("--batch", type=int, default=1, help="最多生成几篇，默认 1")
     commands.add_parser("export", help="离线生成各篇的 input.md，保留原始记录")
     importer = commands.add_parser("import-archiver", help="离线导入 xhs-archiver 单篇目录")
@@ -218,10 +245,13 @@ def main():
         from summarize import process
         if args.batch < 1:
             parser.error("--batch 必须大于零")
-        folders = sorted(snapshots().values(), key=lambda p: read_json(p / "coverage.json")["captured_at"],
+        index = snapshots()
+        folders = sorted(index.values(), key=lambda p: read_json(p / "coverage.json")["captured_at"],
                          reverse=True)
         try:
-            process(folders, args.batch)
+            selected = list(run_folders(args.run, index)) if args.run is not None else folders
+            if not process(selected, args.batch):
+                print("没有可处理的待整理图文。")
             return 0
         except (ValueError, OSError) as exc:
             print(f"精读停止：{exc}")

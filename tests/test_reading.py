@@ -108,3 +108,36 @@ class ReadingTest(unittest.TestCase):
         self.assertFalse(self.md.exists())
         self.assertTrue((self.data / "notes/新增/summary.md").exists())
         self.post.assert_called_once()
+
+    def test_resume_paused_batch_never_uploads_unrelated_notes_or_reopens_browser(self):
+        nid = "b" * 24
+        self.raw["note"].update(noteId=nid, title="本批")
+        self.raw["note"]["imageList"] = []
+        targets = {nid: "one", "c" * 24: "two", "d" * 24: "three"}
+        with patch.object(sys, "argv", ["xhs", "links", "--summarize"]), \
+             patch("xhs.read_links", return_value=targets), \
+             patch("collect.cooldown", return_value=False), patch("collect.new_page"), \
+             patch("collect.read_note", side_effect=[(self.raw, "end", 1), (None, "login", 0)]), \
+             patch("collect.comment_images", return_value={}), patch("xhs.export_index"):
+            self.assertEqual(xhs.main(), 2)
+        self.post.assert_not_called()
+        log = next((self.data / "runs").glob("*.json"))
+        self.assertEqual(archive.read_json(log)["remaining"], ["d" * 24])
+        with patch.object(sys, "argv", ["xhs", "summarize", "--run", log.stem, "--batch", "5"]), \
+             patch("collect.new_page") as browser:
+            self.assertEqual(xhs.main(), 0)
+            self.assertEqual(xhs.main(), 0)
+            browser.assert_not_called()
+        self.post.assert_called_once()
+        self.assertTrue((self.data / "notes/本批/summary.md").is_file())
+        self.assertFalse(self.md.exists())
+
+    def test_resume_excludes_history_and_replaced_versions(self):
+        stamp = "20260101-120001"
+        log = self.data / "runs" / f"{stamp}.json"
+        results = {"a" * 24: {"published": True}, "b" * 24: {"published": False}}
+        archive.write_json(log, {"results": results})
+        self.assertEqual(list(xhs.run_folders(stamp, xhs.snapshots())), [])
+        with self.assertRaises(ValueError):
+            list(xhs.run_folders("../private/profile", xhs.snapshots()))
+        self.post.assert_not_called()

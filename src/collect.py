@@ -45,13 +45,18 @@ def favorites(limit):
     return [row["url"] for row in rows]
 
 
-def visit(page, url):
+def visit(page, url, diagnostics=None):
     browser.touch()
     response = page.goto(url, wait_until="domcontentloaded", timeout=35000)
     if response and response.status in (403, 429, 401):
+        if diagnostics is not None:
+            diagnostics["signal"] = f"http_{response.status}"
         return {403: "verification", 429: "rate_limit", 401: "login"}[response.status]
     page.wait_for_timeout(2500)
-    return page.evaluate(STATUS)
+    reason = page.evaluate(STATUS)
+    if reason and diagnostics is not None:
+        diagnostics["signal"] = "arrival_notice"
+    return reason
 
 
 def merge_comments(previous, current):
@@ -70,8 +75,10 @@ def merge_comments(previous, current):
     return list(merged.values())
 
 
-def read_note(page, url, note_id, seconds):
-    reason = visit(page, url)
+def read_note(page, url, note_id, seconds, diagnostics=None):
+    if diagnostics is None:
+        diagnostics = {}
+    reason = visit(page, url, diagnostics)
     if reason:
         return None, reason, 0
     # Some public notes show a dismissible sign-in suggestion on arrival.
@@ -86,7 +93,10 @@ def read_note(page, url, note_id, seconds):
                 pass
     latest = page.evaluate(DETAIL, note_id)
     if not latest:
-        return None, "login" if modal.count() else "note_unavailable", 0
+        if modal.count():
+            diagnostics["signal"] = "login_dialog"
+            return None, "login", 0
+        return None, "note_unavailable", 0
     def size(detail):
         return sum(1 + len(c.get("subComments") or []) for c in detail["comments"])
 
@@ -101,6 +111,7 @@ def read_note(page, url, note_id, seconds):
     while True:
         reason = page.evaluate(STATUS)
         if reason or modal.count():
+            diagnostics["signal"] = "page_notice" if reason else "login_dialog"
             return latest, reason or "login", clicks
         # A broken thread must not prevent scrolling or opening other threads.
         more = page.locator(".parent-comment .show-more:visible").filter(

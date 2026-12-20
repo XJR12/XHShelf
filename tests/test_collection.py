@@ -127,6 +127,24 @@ class CollectionTest(unittest.TestCase):
         self.assertEqual(stats["images"], [None])
         self.assertFalse(xhs.complete(stats))
 
+    def test_login_records_signal_without_capturing_page_text(self):
+        self.page.goto.return_value.status = 401
+        detail = {}
+        with patch("collect.browser.touch"):
+            result = collect.read_note(self.page, "fixture", "test", 5, diagnostics=detail)
+        self.assertEqual(result, (None, "login", 0))
+        self.assertEqual(detail, {"signal": "http_401"})
+
+        for reason, signal in [("login", "page_notice"), ("", "login_dialog")]:
+            self.page.evaluate.side_effect = [{"comments": []}, reason]
+            self.page.locator.return_value.first.count.side_effect = [0, 1]
+            detail = {}
+            with patch("collect.visit", return_value=""):
+                raw, stop, _ = collect.read_note(self.page, "fixture", "test", 5, diagnostics=detail)
+            self.assertEqual(stop, "login")
+            self.assertEqual(detail, {"signal": signal})
+            self.assertEqual(raw["firstScreen"], 0)
+
     def test_media_limit_stops_body_and_reply_downloads(self):
         item = {"urlDefault": "https://img.xhscdn.com/photo"}
         stop = []

@@ -39,10 +39,18 @@ notepad data/private/profile.txt
 .\scripts\xhs.cmd sync --profile data/private/profile.txt --all-visible --skip-videos --new-only --batch 5 --export
 ```
 
+**一次处理所有可见的新图文**　命令行去掉 `--batch 5` 即可。也可在 PowerShell 运行以下两行。此设置只对当前窗口及其子进程有效。数量多时可能耗时很久，且会增加账号访问频次。若同时开启自动总结，请先核对服务费用和可发送的材料范围。
+
+```powershell
+$env:XHSHELF_ALL_VISIBLE = '1'
+.\同步收藏.bat
+```
+
 - `--all-visible` 持续读取可见卡片，最多滚动 200 轮。四轮无新增且已到底时停止。目录保存在 `data/private/collection.json`，含 ID、顺序和视频标记，不保存带参数的链接。有限预览写入 `collection-preview.json`。仅看目录可加 `--list-only`。
 - 计数有差额仍可处理已见笔记，退出码 1 表示覆盖待核实。目录数量、单篇评论和图片分别核对。卡片上的视频标记可能缺失。
 - `--new-only` 会跳过已有的部分存档。需要补采时，将对应的原始分享链接放入手动清单。默认只跳过已核对且图片齐全的笔记。批次日志的 `deferred` 是受批量限制暂缓的 ID，`remaining` 是本批未尝试的 ID。
 - 官方页面要求登录、验证或限制访问时停止，请本人在专用窗口处理。拒绝访问的图片请求也会暂停后续下载。不会自动切换账号或重复登录。
+- 批次号显示在终端，对应 `data/runs/批次号.json`。详情页触发暂停时，记录里的 `signal` 可区分 HTTP 响应、首次打开页提示（`arrival_notice`）、后续页面提示（`page_notice`）、登录弹窗（`login_dialog`）和图片请求（`media_response`）。这些信号只反映触发暂停的条件，不能判断整个账号状态。
 
 ## 精读书架
 
@@ -103,6 +111,8 @@ $env:XHSHELF_MODEL = '替换成服务的模型名'
 - `summarize` 从最近入库的待整理笔记开始，跳过视频和已有摘要。正文加评论一次发完，服务拒绝或格式不符合要求会停下。不会自动重试或截断。返回需为 JSON 对象，包含 `summary` 字符串与 `comments` 字符串数组。
 - 使用视觉模型时显式设 `$env:XHSHELF_VISION = '1'`，仅支持 JPEG、PNG、WebP，单篇合计最多 20 MiB。文字模式会标「未读图片」。初稿仍需复核原图、数字和引用。
 - 要一次采集并整理本批新入库的材料，可运行 `.\scripts\xhs.cmd links --new-only --batch 3 --summarize`。公开收藏可显式加 `--summarize`，或在同一窗口设置 `$env:XHSHELF_AUTO_SUMMARY = '1'` 后运行 `.\同步收藏.bat`。不开启时不会向模型发送材料。采集中途因访问限制暂停时不会自动发送，之后可按需单独运行 `summarize`。
+
+**中断后继续整理**　使用终端显示的批次编号，例如 `.\scripts\xhs.cmd summarize --run 20260101-120000 --batch 5`。只把该批已入库、仍为当前版本、尚无摘要的图文发送给配置的模型，包括已保存的部分存档。最多生成 5 篇，重复执行会跳过已写好的摘要。此命令不访问小红书，也不会补采未读到的内容。未指定 `--run` 时会在整个本地库中选择待整理材料。
 
 ## 可选定时运行
 
