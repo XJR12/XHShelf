@@ -76,12 +76,42 @@ def describe(stats):
             f'待展开 {len(stats["pending_threads"])} 串） {stats["stop"]}')
 
 
+def public_targets(args):
+    from collection_page import profile_url, read_collection
+    from collect import Error, new_page
+    url = profile_url(args.profile.read_text("utf-8-sig"))
+    try:
+        with new_page() as page:
+            rows, displayed, stop = read_collection(page, url, note_id, None if args.all_visible else args.limit)
+    except Error:
+        raise ValueError("无法打开公开收藏页，检查专用浏览器、主页和登录状态。") from None
+    print(f'收藏目录 {len(rows)}/{displayed if displayed is not None else "?"}，停止原因 {stop}。')
+    if not rows or stop not in {"limit", "count_matched", "stalled", "scroll_limit"}:
+        raise ValueError("未能确认收藏列表或访问已暂停。不会切换到当前账号收藏。")
+    notes = [dict(note_id=note_id(u), index=i, video=v) for i, u, v in rows]
+    filename = "collection.json" if args.all_visible else "collection-preview.json"
+    write_json(DATA / "private" / filename,
+               dict(displayed=displayed, stop=stop, notes=notes))
+    targets = {note_id(u): u for _, u, video in rows if not (args.skip_videos and video)}
+    print(f"筛选后 {len(targets)} 篇，目录中标有视频 {sum(n['video'] for n in notes)} 篇。")
+    return targets, stop
+
+
 def run(args):
     from collect import STOP, Error, comment_images, cooldown, favorites, new_page, read_note, save_images
     if cooldown("xiaohongshu"):
         print("小红书渠道仍在限流，已停止。")
         return 2
-    if args.action == "sync":
+    if args.summarize:
+        from summarize import settings
+        settings()
+    partial_list = False
+    if args.action == "sync" and args.profile:
+        targets, reason = public_targets(args)
+        partial_list = reason in {"stalled", "scroll_limit"}
+        if args.list_only or not targets:
+            return int(partial_list)
+    elif args.action == "sync":
         urls = favorites(args.limit)
         print(f"收藏页本次返回 {len(urls)} 条，最多查 {args.limit} 条，无法据此确认全量。")
         targets = {note_id(u): u for u in urls}
@@ -92,20 +122,27 @@ def run(args):
     index = snapshots()
     pending = {}
     for nid, url in targets.items():
-        if nid in index and not args.refresh and complete(snapshot(index[nid])[1]):
+        if nid in index and not args.refresh and (args.new_only or complete(snapshot(index[nid])[1])):
             if args.export:
                 export(index[nid])
             continue
         pending[nid] = url
+    skipped = len(targets) - len(pending)
+    deferred = []
+    if args.batch and len(pending) > args.batch:
+        deferred = list(pending)[args.batch:]
+        pending = dict(list(pending.items())[:args.batch])
+        print(f"本批限 {args.batch} 篇，另有 {len(deferred)} 篇暂缓。")
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    report = dict(source=args.action, skipped=len(targets) - len(pending),
+    report = dict(source="profile" if getattr(args, "profile", None) else args.action,
+                  skipped=skipped, deferred=deferred,
                   remaining=list(pending), results={})
     log = DATA / "runs" / f"{stamp}.json"
     write_json(log, report)
-    print(f'跳过已核对 {report["skipped"]} 篇，本次待采 {len(pending)} 篇。')
+    print(f'跳过已有 {report["skipped"]} 篇，本次待采 {len(pending)} 篇。')
     if not pending:
-        return 0
-    failed = False
+        return int(partial_list)
+    failed = partial_list
     with new_page() as page:
         for number, (nid, url) in enumerate(pending.items(), 1):
             print(f"[{number}/{len(pending)}] 正在加载笔记和评论…", flush=True)
@@ -118,9 +155,13 @@ def run(args):
                 folder = DATA / "history" / nid / stamp
                 raw.update(stop=reason, clicks=clicks)
                 write_json(folder / "raw.json", raw)
-                files = save_images(raw["note"].get("imageList", []), folder / "images")
-                pictures = comment_images(raw["comments"], folder / "images")
+                media_stop = [reason] if reason in STOP else []
+                files = save_images(raw["note"].get("imageList", []), folder / "images", stop=media_stop)
+                pictures = comment_images(raw["comments"], folder / "images", media_stop)
                 result = coverage(raw, files, pictures)
+                if media_stop and reason not in STOP:
+                    reason = result["media_stop"] = media_stop[0]
+                    print("图片访问受限，停止下载并保留本次进度。")
                 write_json(folder / "coverage.json", result)
                 if args.export:
                     export(folder)
@@ -138,25 +179,59 @@ def run(args):
                       if reason == "login" else "请等待限流结束或在官方页面完成验证。")
                 print(f'已暂停，还有 {len(report["remaining"])} 篇未尝试。')
                 return 2
+    if args.summarize:
+        from summarize import process
+        current = snapshots()
+        process(current[nid] for nid, result in report["results"].items() if result.get("published"))
     return 1 if failed else 0
 
 
 def main():
-    parser = argparse.ArgumentParser(description="小红书本地采集，不调用模型")
+    parser = argparse.ArgumentParser(description="小红书本地采集，默认不调用模型")
     commands = parser.add_subparsers(dest="action", required=True)
     links = commands.add_parser("links", help="采集文本文件里的链接")
     links.add_argument("file", nargs="?", type=Path, default=ROOT / "待采集.txt")
     sync = commands.add_parser("sync", help="读取登录账号收藏列表，跳过已核对的笔记")
     sync.add_argument("--limit", type=int, default=30, help="最近多少篇，1 至 100")
+    sync.add_argument("--profile", type=Path, help="保存公开主页网址的本地文本文件")
+    sync.add_argument("--all-visible", action="store_true", help="分段滚动查看公开收藏目录")
+    sync.add_argument("--list-only", action="store_true", help="仅保存公开收藏目录")
+    sync.add_argument("--skip-videos", action="store_true", help="跳过带视频标记的公开收藏")
     for cmd in (links, sync):
+        cmd.add_argument("--summarize", action="store_true", help="向配置的模型发送本批新入库材料并精读")
         cmd.add_argument("--export", action="store_true", help="同时生成 input.md 和本地 HTML 索引")
-        cmd.add_argument("--refresh", action="store_true", help="也重新采集已核对的笔记")
+        mode = cmd.add_mutually_exclusive_group()
+        mode.add_argument("--refresh", action="store_true", help="也重新采集已核对的笔记")
+        mode.add_argument("--new-only", action="store_true", help="只处理未入库的笔记")
+        cmd.add_argument("--batch", type=int, help="本次最多处理的待采篇数")
         cmd.add_argument("--seconds", type=int, default=600, help="每篇评论加载时间上限，默认 600 秒")
     commands.add_parser("status", help="离线查看上次采集数量")
+    commands.add_parser("digest", help="从已有摘要重建精读书架和 Markdown 汇总")
+    summarize = commands.add_parser("summarize", help="将待整理图文发送给已配置的模型")
+    summarize.add_argument("--batch", type=int, default=1, help="最多生成几篇，默认 1")
     commands.add_parser("export", help="离线生成各篇的 input.md，保留原始记录")
     importer = commands.add_parser("import-archiver", help="离线导入 xhs-archiver 单篇目录")
     importer.add_argument("folder", type=Path, help="含 note.json 和 images/ 的目录")
     args = parser.parse_args()
+    if args.action == "summarize":
+        from reading import build_shelf
+        from summarize import process
+        if args.batch < 1:
+            parser.error("--batch 必须大于零")
+        folders = sorted(snapshots().values(), key=lambda p: read_json(p / "coverage.json")["captured_at"],
+                         reverse=True)
+        try:
+            process(folders, args.batch)
+            return 0
+        except (ValueError, OSError) as exc:
+            print(f"精读停止：{exc}")
+            return 2
+        finally:
+            print(build_shelf(folders))
+    if args.action == "digest":
+        from reading import build_shelf
+        print(build_shelf(snapshots().values()))
+        return 0
     if args.action == "import-archiver":
         from import_archiver import import_note
         try:
@@ -180,14 +255,23 @@ def main():
         if args.action == "export" and index:
             print(export_index(index.values()))
         return 0
+    if args.action == "sync" and not args.profile and (args.all_visible or args.list_only or args.skip_videos):
+        parser.error("公开收藏选项需要 --profile")
+    if args.summarize:
+        if getattr(args, "list_only", False):
+            parser.error("--list-only 不能与 --summarize 同时使用")
+        args.export = True
+    if args.batch is not None and args.batch < 1:
+        parser.error("--batch 必须大于零")
     if not 1 <= getattr(args, "limit", 30) <= 100 or args.seconds < 1:
         parser.error("--limit 应在 1 到 100 之间，--seconds 应大于 0。")
     from agent_reach.runtime.result import ReachError
     try:
-        result = run(args)
-        if args.export and (index := snapshots()):
-            print("全部本地笔记见", export_index(index.values()))
-        return result
+        try:
+            return run(args)
+        finally:
+            if args.export and not getattr(args, "list_only", False) and (index := snapshots()):
+                print("全部本地笔记见", export_index(index.values()))
     except ReachError as exc:
         print(f"小红书采集已暂停（{exc.code}）。")
         if exc.code == "NEED_LOGIN":

@@ -54,6 +54,22 @@ def visit(page, url):
     return page.evaluate(STATUS)
 
 
+def merge_comments(previous, current):
+    """Union successive page states, retaining order and media from recycled rows."""
+    merged = {}
+    for row in [*previous, *current]:
+        cid = row["id"]
+        old = merged.get(cid, {})
+        item = {**old, **row}
+        if len(old.get("pictures") or []) > len(row.get("pictures") or []):
+            item["pictures"] = old["pictures"]
+        if old.get("subComments") or row.get("subComments"):
+            item["subComments"] = merge_comments(old.get("subComments") or [],
+                                                row.get("subComments") or [])
+        merged[cid] = item
+    return list(merged.values())
+
+
 def read_note(page, url, note_id, seconds):
     reason = visit(page, url)
     if reason:
@@ -74,11 +90,14 @@ def read_note(page, url, note_id, seconds):
     def size(detail):
         return sum(1 + len(c.get("subComments") or []) for c in detail["comments"])
 
+    latest["comments"] = merge_comments([], latest["comments"])
     latest["firstScreen"] = size(latest)
     deadline = time.monotonic() + seconds
     stalled = 0
     clicks = 0
     skipped = set()
+    expanded = {}
+    since_scroll = 0
     while True:
         reason = page.evaluate(STATUS)
         if reason or modal.count():
@@ -88,17 +107,25 @@ def read_note(page, url, note_id, seconds):
             has_text=re.compile(r"展开.*回复|查看更多回复|更多回复"))
         keys = more.evaluate_all("""els => els.map((e,i) =>
             e.closest('.parent-comment').querySelector('.comment-item')?.id || String(i))""")
-        index = next((i for i, key in enumerate(keys) if key not in skipped), None)
-        if index is None and latest.get("hasMore") is False and latest.get("loaded") is not False:
+        # A single busy thread can otherwise consume the entire time budget.
+        index = min((i for i, key in enumerate(keys) if key not in skipped),
+                    key=lambda i: expanded.get(keys[i], 0), default=None)
+        at_end = latest.get("hasMore") is False and latest.get("loaded") is not False
+        if index is None and at_end:
             return latest, "stalled" if skipped else "end", clicks
-        if stalled >= 4 or time.monotonic() >= deadline:
+        if (stalled >= 4 and index is None) or time.monotonic() >= deadline:
             return latest, "stalled" if stalled >= 4 else "time_limit", clicks
+        if not at_end and since_scroll >= 2 and stalled < 4:
+            index = None
         browser.touch()
         try:
             if index is not None:
                 more.nth(index).click(timeout=2500)
                 clicks += 1
+                expanded[keys[index]] = expanded.get(keys[index], 0) + 1
+                since_scroll += 1
             else:
+                since_scroll = 0
                 page.evaluate("""() => {
                     const last = [...document.querySelectorAll('.parent-comment')].at(-1)
                     last?.scrollIntoView({block:'end'})
@@ -107,9 +134,13 @@ def read_note(page, url, note_id, seconds):
                 }""")
             page.wait_for_timeout(1500)
             current = page.evaluate(DETAIL, note_id)
+            if current:
+                current["comments"] = merge_comments(latest["comments"], current["comments"])
             if current and size(current) == size(latest) and not modal.count():
                 page.wait_for_timeout(1200)
                 current = page.evaluate(DETAIL, note_id)
+                if current:
+                    current["comments"] = merge_comments(latest["comments"], current["comments"])
         except PlaywrightTimeout:
             if index is None:
                 return latest, "stalled", clicks
@@ -119,10 +150,9 @@ def read_note(page, url, note_id, seconds):
             return latest, "page_changed", clicks
         if not current:
             return latest, "page_changed", clicks
-        if size(current) < size(latest):
-            return latest, "list_changed", clicks
         if size(current) > size(latest):
             stalled = 0
+            print(f'已读 {size(current)} 条评论及回复，展开 {clicks} 次。', flush=True)
         elif index is not None:
             skipped.add(keys[index])
         else:
@@ -154,6 +184,10 @@ def image_sources(item):
             yield url
 
 
+class MediaStop(Exception):
+    """An image response explicitly required the batch to pause."""
+
+
 def download_image(item, folder, stem):
     """Download public CDN images without forwarding browser cookies."""
     import requests
@@ -163,7 +197,7 @@ def download_image(item, folder, stem):
                 response = requests.get(url, headers={"Referer": SITE + "/", "Accept-Encoding": "identity"},
                                         timeout=20, allow_redirects=False)
                 if response.status_code in (401, 403, 429):
-                    return None
+                    raise MediaStop({401: "login", 403: "verification", 429: "rate_limit"}[response.status_code])
                 kind = response.headers.get("Content-Type", "").split(";")[0].lower()
                 ext = {"image/webp":"webp", "image/jpeg":"jpg", "image/png":"png",
                        "image/avif":"avif", "image/gif":"gif"}.get(kind)
@@ -179,17 +213,26 @@ def download_image(item, folder, stem):
                 break
 
 
-def save_images(items, folder, prefix=""):
+def save_images(items, folder, prefix="", stop=None):
     folder.mkdir(exist_ok=True)
     files = []
     for i, item in enumerate(items, 1):
-        name = download_image(item, folder, f"{prefix}{i:02}")
+        if stop:
+            files.append(None)
+            continue
+        try:
+            name = download_image(item, folder, f"{prefix}{i:02}")
+        except MediaStop as exc:
+            if stop is None:
+                raise
+            stop.append(str(exc))
+            name = None
         if not name:
             print(f"图片 {prefix}{i:02} 未下载，请检查本篇图片数量。")
         files.append(name)
     return files
 
 
-def comment_images(roots, folder):
-    return {cid: save_images(pics, folder, f"comment-{i}-")
+def comment_images(roots, folder, stop=None):
+    return {cid: save_images(pics, folder, f"comment-{i}-", stop)
             for i, (cid, pics) in enumerate(picture_groups(roots).items(), 1)}

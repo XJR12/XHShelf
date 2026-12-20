@@ -32,12 +32,17 @@ def publish(folder, previous=None):
     NOTES.mkdir(exist_ok=True)
     dest = previous or title_path(stats["title"], nid)
     if previous:
-        _, old = snapshot(previous)
+        old_raw, old = snapshot(previous)
         if old["note_id"] != nid or not re.fullmatch(r"\d{8}-\d{6}", old["captured_at"]):
             raise ValueError("历史笔记编号或时间异常")
         backup = DATA / "history" / nid / old["captured_at"]
         backup.parent.mkdir(parents=True, exist_ok=True)
+        def ids(detail):
+            return {row["id"] for root, replies in comment_threads(detail["comments"])
+                    for row in [root, *replies]}
+
         if (old.get("comments_verified") and not stats["comments_verified"]
+                or ids(old_raw) - ids(raw) and not stats["comments_verified"]
                 or stats["images_downloaded"] < old["images_downloaded"]
                 or saved_slots(old["comment_images"]) - saved_slots(stats["comment_images"])):
             print("本次内容有缺失，已存入历史，保留原来的主目录。")
@@ -95,9 +100,17 @@ def saved_slots(groups):
 
 
 def snapshot(folder):
-    """Recheck local comment attachments without modifying the captured records."""
+    """Recheck local attachments without modifying the captured records."""
     raw = read_json(folder / "raw.json")
     stats = read_json(folder / "coverage.json")
+    images = []
+    for name in stats["images"]:
+        if (name and re.fullmatch(r"images/[\w.-]+", name)
+                and (folder / name).is_file() and (folder / name).stat().st_size):
+            images.append(name)
+        else:
+            images.append(None)
+    stats.update(images=images, images_downloaded=sum(bool(f) for f in images))
     groups = {}
     for cid, pics in picture_groups(raw["comments"]).items():
         saved = stats.get("comment_images", {}).get(cid, [])
@@ -236,6 +249,8 @@ def refresh_digest(versions):
 
 def export_index(folders):
     """A local file with relative links, no web server or external resources."""
+    from reading import build_shelf
+    folders = list(folders)
     path = ROOT / "采集结果.html"
     rows = []
     versions = {}
@@ -263,8 +278,9 @@ span{color:#99461b;font-size:14px}
 @media(max-width:760px){body{margin:24px auto;padding:0 16px}tr:first-child{display:none}tr{display:block;border-bottom:1px solid #ddd;padding:14px 0}
 td{display:inline-block;border:0;padding:4px 12px 4px 0;font-size:14px}td:first-child{display:block;width:auto;font-size:16px}
 td:nth-child(2):before{content:"评论 "}}</style><h1>本地笔记</h1>
-<p>点击标题查看正文和评论。展开「评论配图」查看对应留言，点击缩略图打开本地图片。问号表示网页未提供总数。</p>
+<p><a href="data/精读书架.html">打开精读书架</a> · 点击标题查看正文和评论。问号表示网页未提供总数。</p>
 <table><tr><th>笔记与评论配图</th><th>评论（已采 / 页面显示）</th><th>图片</th><th>文件</th></tr>
 """ + "\n".join(rows) + "</table></html>", "utf-8")
     refresh_digest(versions)
+    build_shelf(folders)
     return path
