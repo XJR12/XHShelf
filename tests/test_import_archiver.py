@@ -43,7 +43,7 @@ class ArchiveImportTest(unittest.TestCase):
             (self.source / name).write_text(json.dumps(value, ensure_ascii=False), "utf-8")
 
     def cli(self, *args):
-        return subprocess.run([sys.executable, "-B", self.work / "src/xhs.py", *args],
+        return subprocess.run([sys.executable, "-X", "utf8", "-B", self.work / "src/xhs.py", *args],
                               text=True, encoding="utf-8", capture_output=True, check=False)
 
     def test_import_body_and_image_only_reply_with_offline_export(self):
@@ -105,3 +105,32 @@ class ArchiveImportTest(unittest.TestCase):
         stats = json.loads((self.current / "coverage.json").read_text("utf-8"))
         self.assertFalse(stats["comments_verified"])
         self.assertEqual(stats["stop"], "archiver_no_comments")
+
+    def test_large_partial_thread_set_keeps_ids_parents_and_image_slots(self):
+        roots = []
+        for i in range(262):
+            children = []
+            if i < 145:
+                children.append({"id": f"r{i}", "content": "" if i < 3 else f"回复{i}",
+                                 "images": [{"file": "images/comments/reply.png"}] if i < 3 else []})
+            roots.append({"id": f"c{i}", "content": f"主评论{i}", "sub_comments": children,
+                          "sub_comment_count": len(children),
+                          "images": [{"file": "images/comments/parent.png"}] if i < 19 else []})
+        self.comments.update(declared_total=416, collected_count=407, comments=roots, has_more=False)
+        self.save_source()
+        result = self.cli("import-archiver", self.source)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        stats = json.loads((self.current / "coverage.json").read_text("utf-8"))
+        self.assertEqual((stats["roots"], stats["replies"], stats["total"], stats["displayed"]),
+                         (262, 145, 407, "416"))
+        self.assertFalse(stats["comments_verified"])
+        self.assertEqual(stats["comment_images_downloaded"], 22)
+        raw = json.loads((self.current / "raw.json").read_text("utf-8"))
+        def records(threads, children, images):
+            return [(c["id"], row["id"], row["content"], len(row[images]))
+                    for c in threads for row in [c, *c[children]]]
+        expected = records(roots, "sub_comments", "images")
+        self.assertEqual(records(raw["comments"], "subComments", "pictures"), expected)
+        for cid, files in stats["comment_images"].items():
+            self.assertEqual(len(files), 1)
+            self.assertEqual((self.current / files[0]).read_bytes(), PNG)
