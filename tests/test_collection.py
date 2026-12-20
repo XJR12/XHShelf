@@ -203,6 +203,48 @@ class CollectionTest(unittest.TestCase):
         self.assertEqual([c["id"] for c in result["comments"]], ["a", "b", "c"])
         self.assertEqual(result["comments"][1]["subComments"], [{"id": "s"}])
 
+    def simulate_replies(self, sizes, *, loading=False, notice=""):
+        page = self.page
+        page.locator.return_value.first.count.return_value = 0
+        more = page.locator.return_value.filter.return_value
+        more.evaluate_all.side_effect = lambda _: [] if count else ["a"]
+        count = 0
+        sequence = iter(sizes)
+
+        def evaluate(script, *args):
+            nonlocal count
+            if script == collect.STATUS:
+                return notice if more.nth.return_value.click.called else ""
+            count = next(sequence)
+            replies = [{"id": str(i)} for i in range(count)]
+            return dict(comments=[dict(id="a", subComments=replies, loading=loading)],
+                        hasMore=False)
+
+        page.evaluate.side_effect = evaluate
+        with patch("collect.visit", return_value=""), patch("collect.browser.touch"):
+            return collect.read_note(page, "fixture", "test", 60)
+
+    def test_delayed_reply_only_needs_one_click(self):
+        result, stop, clicks = self.simulate_replies([0, 0, 0, 1])
+        self.assertEqual((stop, clicks, result["firstScreen"]), ("end", 1, 1))
+        self.assertEqual(len(result["comments"][0]["subComments"]), 1)
+
+    def test_deferred_reply_can_recover_at_end(self):
+        _, stop, clicks = self.simulate_replies([0, 0, 0, 0, 1])
+        self.assertEqual((stop, clicks), ("end", 2))
+
+    def test_frozen_button_gets_only_one_second_chance(self):
+        _, stop, clicks = self.simulate_replies([0] * 7)
+        self.assertEqual((stop, clicks), ("stalled", 2))
+
+    def test_pending_request_is_not_clicked_twice(self):
+        _, stop, clicks = self.simulate_replies([0] * 4, loading=True)
+        self.assertEqual((stop, clicks), ("stalled", 1))
+
+    def test_notice_during_wait_stops_without_further_clicks(self):
+        _, stop, clicks = self.simulate_replies([0], notice="rate_limit")
+        self.assertEqual((stop, clicks), ("rate_limit", 1))
+
     def test_deleted_body_image_prevents_skip(self):
         archive.write_json(xhs.DATA / "raw.json", {"comments": []})
         archive.write_json(xhs.DATA / "coverage.json", dict(images=["images/01.png"],

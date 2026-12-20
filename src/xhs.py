@@ -76,6 +76,33 @@ def describe(stats):
             f'待展开 {len(stats["pending_threads"])} 串） {stats["stop"]}')
 
 
+def progress():
+    """Reconcile only the active list against local files, without printing URLs or titles."""
+    from reading import read_summary
+    path = DATA / "private" / "collection-links.json"
+    if not path.exists():
+        print("尚无收藏链接，请先运行「保存收藏链接.bat」。")
+        return
+    state = read_json(path)
+    current = list(dict.fromkeys(state["current"]))
+    articles = [nid for nid in current if not state["links"][nid]["video"]]
+    index = snapshots()
+    saved = [index[nid] for nid in articles if nid in index]
+    stats = [snapshot(folder)[1] for folder in saved]
+    summarized = sum(bool(read_summary(folder)[1]) for folder in saved)
+    displayed = state.get("displayed")
+    print(f'清单 {len(current)}/{displayed if displayed is not None else "未知"} 篇，'
+          f'含视频 {len(current) - len(articles)} 篇。目录停止原因 {state["stop"]}。')
+    print(f'图文已入库 {len(saved)}/{len(articles)} 篇，待采 {len(articles) - len(saved)} 篇。'
+          f'已有摘要 {summarized} 篇，待整理 {len(saved) - summarized} 篇。')
+    print(f'评论及回复 {sum(s["total"] for s in stats)} 条，'
+          f'数量核对相符 {sum(bool(s["comments_verified"]) for s in stats)} 篇，'
+          f'待展开 {sum(len(s["pending_threads"]) for s in stats)} 串。')
+    for label, key in (("正文图片", "images"), ("评论配图", "comment_images")):
+        print(f'{label} {sum(s[key+"_downloaded"] for s in stats)}/'
+              f'{sum(s[key+"_expected"] for s in stats)} 张。')
+
+
 def public_targets(args):
     from collection_page import profile_url, read_collection
     from collect import Error, new_page
@@ -249,6 +276,7 @@ def main():
         cmd.add_argument("--batch", type=int, help="本次最多处理的待采篇数")
         cmd.add_argument("--seconds", type=int, default=600, help="每篇评论加载时间上限，默认 600 秒")
     commands.add_parser("status", help="离线查看上次采集数量")
+    commands.add_parser("progress", help="离线核对公开收藏清单的图文采集和精读进度")
     commands.add_parser("digest", help="从已有摘要重建精读书架和 Markdown 汇总")
     summarize = commands.add_parser("summarize", help="将待整理图文发送给已配置的模型")
     summarize.add_argument("--run", help="只整理此批次发布且仍是当前版本的材料")
@@ -257,6 +285,13 @@ def main():
     importer = commands.add_parser("import-archiver", help="离线导入 xhs-archiver 单篇目录")
     importer.add_argument("folder", type=Path, help="含 note.json 和 images/ 的目录")
     args = parser.parse_args()
+    if args.action == "progress":
+        try:
+            progress()
+            return 0
+        except (KeyError, ValueError, OSError, TypeError):
+            print("无法核对收藏进度，请检查本地清单和笔记文件是否齐全。")
+            return 2
     if args.action == "summarize":
         from reading import build_shelf
         from summarize import process

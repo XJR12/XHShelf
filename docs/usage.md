@@ -18,6 +18,7 @@
 | `.\scripts\xhs.cmd sync --limit 5` | 先试读本人收藏列表前 5 篇 |
 | `.\scripts\xhs.cmd sync` | 读取收藏列表前 30 篇，跳过已核对的笔记 |
 | `.\scripts\xhs.cmd status` | 离线检查每篇最新快照的采集情况 |
+| `.\scripts\xhs.cmd progress` | 离线统计当前公开收藏清单的图文入库、待采、摘要、评论及图片数量。排除旧清单独有条目和视频。图片核对文件非空，分母只含已读到的材料。摘要按非空文件计，包含模型初稿 |
 | `.\scripts\xhs.cmd export` | 离线生成或更新各篇最新快照的 input.md 和采集结果.html |
 | `.\scripts\xhs.cmd links --refresh --seconds 1200` | 连已核对的笔记也重采，每篇评论最多处理 20 分钟 |
 
@@ -91,7 +92,7 @@ $env:XHSHELF_ALL_VISIBLE = '1'
 | end | 网页列表已到底，仍要看计数和待展开串 |
 | login | 需要本人登录，暂停本批次 |
 | verification、rate_limit | 出现验证或限流，停止，等待恢复或按官方提示操作 |
-| stalled、time_limit | 加载无进展或超时，已保存能获取的内容 |
+| stalled、time_limit | 加载无进展或超时，已保存能获取的内容。展开回复后无新增时会多等片刻，其他楼层读完后对仍显示的无响应按钮再试一次。登录、验证和限流提示会立即中止 |
 | page_changed、list_changed、note_unavailable | 页面变化、列表缩短或笔记不可读，需核查链接及页面状态 |
 
 重新执行同一命令时，程序只跳过已核对且图片齐全的笔记。其余在本次输入范围内的笔记从头重新读，不从旧楼层续翻。用 `--refresh` 可复查已核对笔记的新回复。退出码 0 表示本次目标均已核对，1 表示存在缺失，2 表示批次暂停或参数错误。

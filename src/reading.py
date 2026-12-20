@@ -8,13 +8,16 @@ import archive
 REFERENCE = re.compile(r"(图\s*|#)(\d{1,5})(?:[–—-](\d{1,5}))?")
 
 
-def summary_text(folder):
+def read_summary(folder):
     path = folder / "summary.md"
     if not path.is_file():
-        return ""
+        return "", ""
     text = path.read_text("utf-8-sig").strip()
-    text = re.sub(r"^# [^\n]*\n", "", text)
-    return text.split("\n---\n", 1)[0].strip()
+    title = ""
+    if text.startswith("# "):
+        heading, _, text = text.partition("\n")
+        title = heading[2:].strip()
+    return title, text.split("\n---\n", 1)[0].strip()
 
 
 def build_shelf(folders):
@@ -26,8 +29,8 @@ def build_shelf(folders):
         raw, stats = archive.snapshot(folder)
         key = raw["note"]["noteId"]
         base = quote(folder.relative_to(archive.DATA).as_posix())
-        title = stats.get("title") or "无标题"
-        summary = summary_text(folder)
+        heading, summary = read_summary(folder)
+        title = stats.get("title") or heading or "无标题"
         finished += bool(summary)
         status = "已精读" if summary else "待整理"
         check = "数量已核对" if stats["comments_verified"] else "未核实"

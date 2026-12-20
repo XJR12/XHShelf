@@ -61,6 +61,32 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(before, {p: p.read_bytes() for p in before})
         self.post.assert_not_called()
 
+    def test_heading_as_fallback_does_not_change_source(self):
+        self.md.write_text("# 补题 <b>\n整理结果", "utf8")
+        self.assertIn("<h2>测试</h2>", build_shelf([self.folder]).read_text("utf8"))
+        self.stats["title"] = ""
+        archive.write_json(self.folder / "coverage.json", self.stats)
+        page = build_shelf([self.folder]).read_text("utf8")
+        self.assertIn("<h2>补题 &lt;b&gt;</h2>", page)
+        self.assertEqual(archive.read_json(self.folder / "coverage.json")["title"], "")
+
+    def test_progress_counts_current_articles_only_and_checks_missing_files(self):
+        nid = self.stats["note_id"]
+        links = {key: dict(video=key == "v", url="secret") for key in (nid, "v", "b", "old")}
+        archive.write_json(self.data / "private/collection-links.json",
+                           dict(current=[nid, "v", "b"], links=links, displayed=4, stop="stalled"))
+        self.md.write_text("# 仅标题", "utf8")
+        (self.folder / "images/comment-01.png").unlink()
+        with patch("builtins.print") as output:
+            xhs.progress()
+        text = "\n".join(call.args[0] for call in output.call_args_list)
+        for value in ("清单 3/4", "含视频 1", "图文已入库 1/2", "待采 1", "待整理 1",
+                      "评论及回复 2 条", "正文图片 1/1", "评论配图 0/1"):
+            self.assertIn(value, text)
+        self.assertNotIn("secret", text)
+        self.assertNotIn(nid, text)
+        self.post.assert_not_called()
+
     def test_text_only_redacts_urls_and_preserves_existing_summary(self):
         self.assertEqual(summarize.process([self.folder]), 1)
         request = self.post.call_args.kwargs

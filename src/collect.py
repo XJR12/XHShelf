@@ -121,6 +121,7 @@ def read_note(page, url, note_id, seconds, diagnostics=None):
     stalled = 0
     clicks = 0
     skipped = set()
+    deferred = set()
     expanded = {}
     since_scroll = 0
     while True:
@@ -138,7 +139,13 @@ def read_note(page, url, note_id, seconds, diagnostics=None):
                     key=lambda i: expanded.get(keys[i], 0), default=None)
         at_end = latest.get("hasMore") is False and latest.get("loaded") is not False
         if index is None and at_end:
-            return latest, "stalled" if skipped else "end", clicks
+            # Revisit a still-visible, unresponsive button once, after other threads.
+            # Never issue another click while a reply request is still pending.
+            if not any(c.get("loading") for c in latest["comments"]):
+                index = next((i for i, key in enumerate(keys) if key in deferred), None)
+            if index is None:
+                return latest, "stalled" if skipped.intersection(keys) else "end", clicks
+            deferred.remove(keys[index])
         if (stalled >= 4 and index is None) or time.monotonic() >= deadline:
             return latest, "stalled" if stalled >= 4 else "time_limit", clicks
         if not at_end and since_scroll >= 2 and stalled < 4:
@@ -158,15 +165,24 @@ def read_note(page, url, note_id, seconds, diagnostics=None):
                     const box = document.querySelector('.note-scroller')
                     if (box) box.scrollTop = box.scrollHeight
                 }""")
-            page.wait_for_timeout(1500)
-            current = page.evaluate(DETAIL, note_id)
-            if current:
-                current["comments"] = merge_comments(latest["comments"], current["comments"])
-            if current and size(current) == size(latest) and not modal.count():
-                page.wait_for_timeout(1200)
+            # Wait for slow replies without clicking repeatedly or losing recycled rows.
+            current = latest
+            for delay in ((1500, 1200, 2400) if index is not None else (1500, 1200)):
+                if time.monotonic() >= deadline:
+                    break
+                page.wait_for_timeout(delay)
+                reason = page.evaluate(STATUS)
+                if reason or modal.count():
+                    diagnostics["signal"] = "page_notice" if reason else "login_dialog"
+                    current["firstScreen"] = latest["firstScreen"]
+                    return current, reason or "login", clicks
+                previous = current
                 current = page.evaluate(DETAIL, note_id)
-                if current:
-                    current["comments"] = merge_comments(latest["comments"], current["comments"])
+                if not current:
+                    break
+                current["comments"] = merge_comments(previous["comments"], current["comments"])
+                if size(current) > size(latest):
+                    break
         except PlaywrightTimeout:
             if index is None:
                 return latest, "stalled", clicks
@@ -177,9 +193,13 @@ def read_note(page, url, note_id, seconds, diagnostics=None):
         if not current:
             return latest, "page_changed", clicks
         if size(current) > size(latest):
+            if index is not None:
+                skipped.discard(keys[index])
             stalled = 0
             print(f'已读 {size(current)} 条评论及回复，展开 {clicks} 次。', flush=True)
         elif index is not None:
+            if keys[index] not in skipped:
+                deferred.add(keys[index])
             skipped.add(keys[index])
         else:
             stalled += 1
